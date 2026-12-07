@@ -460,7 +460,7 @@ def main():
             f"{object_count} annotated objects"
         )
 
-    print(f"Total images: {len(image_ids)}")
+    print(f"Total images: {sum(len(v) for v in splits.values())}")
     print(f"Total relations: {len(encoded_rows)}")
     print(f"Object classes: {len(object_to_id)}")
     print(f"Predicate classes: {len(predicate_to_id)}")
