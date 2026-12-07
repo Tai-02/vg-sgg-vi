@@ -6,10 +6,10 @@ output_dir: /kaggle/working/scene_graph_outputs
 checkpoint_dir: /kaggle/working/scene_graph_checkpoints
 objects_file: objects.json
 relationships_file: relationships.json
-max_objects: 150
-max_predicates: 50
-min_object_freq: 100
-min_predicate_freq: 100
+max_objects: 0
+max_predicates: 0
+min_object_freq: 1
+min_predicate_freq: 1
 image_size: 224
 batch_size: 32
 num_workers: 2
