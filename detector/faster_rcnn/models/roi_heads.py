@@ -214,7 +214,11 @@ class VGRoIHeads(nn.Module):
                 )
                 losses["loss_attribute"] = loss_attr * self.attr_loss_weight
             else:
-                dummy_logits = self._predict_attributes(box_features[:1], torch.zeros(1, dtype=torch.int64, device=box_features.device))
+                n_dummy = box_features[:1].shape[0]
+                dummy_logits = self._predict_attributes(
+                    box_features[:n_dummy],
+                    torch.zeros(n_dummy, dtype=torch.int64, device=box_features.device),
+                )
                 losses["loss_attribute"] = dummy_logits.sum() * 0.0
 
         return losses

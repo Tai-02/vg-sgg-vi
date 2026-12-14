@@ -2,10 +2,12 @@ from pathlib import Path
 from typing import Any, Callable
 
 import torch
-from PIL import Image
+from PIL import Image, ImageFile
 from torch.utils.data import Dataset
 
 from ..utils.io import load_jsonl
+
+ImageFile.LOAD_TRUNCATED_IMAGES = True
 
 
 class VGDetectionDataset(Dataset):
