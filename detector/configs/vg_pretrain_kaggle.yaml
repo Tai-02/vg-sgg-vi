@@ -28,16 +28,16 @@ model:
   backbone_weights_path: null
   trainable_backbone_layers: 3
   freeze_bn: true
-  min_size: 600
-  max_size: 1000
+  min_size: 480
+  max_size: 800
   anchor_sizes: [64, 128, 256, 512]
   aspect_ratios: [0.5, 1.0, 2.0]
-  rpn_pre_nms_top_n_train: 12000
-  rpn_pre_nms_top_n_test: 6000
-  rpn_post_nms_top_n_train: 2000
+  rpn_pre_nms_top_n_train: 6000
+  rpn_pre_nms_top_n_test: 3000
+  rpn_post_nms_top_n_train: 1000
   rpn_post_nms_top_n_test: 300
   rpn_nms_thresh: 0.7
-  box_batch_size_per_image: 256
+  box_batch_size_per_image: 128
   box_positive_fraction: 0.25
   box_score_thresh: 0.05
   box_nms_thresh: 0.5
@@ -46,22 +46,23 @@ model:
 
 train:
   output_dir: models/detector
-  epochs: 20
-  batch_size: 4
+  epochs: 8
+  batch_size: 8
   grad_accum_steps: 1
-  num_workers: 2
+  num_workers: 4
   optimizer: sgd
-  lr: 0.001
+  lr: 0.002
   momentum: 0.9
   weight_decay: 0.0001
-  lr_decay_step: 5
+  lr_decay_step: 4
   lr_decay_gamma: 0.1
   warmup_iters: 500
   grad_clip_norm: 10.0
   amp: true
   eval_every_epochs: 1
-  eval_max_batches: 250
-  save_every_steps: 2000
+  eval_max_batches: 100
+  save_every_steps: 1000
+  log_every_steps: 50
   limit_train: 0
   limit_val: 0
 

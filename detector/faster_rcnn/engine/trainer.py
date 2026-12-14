@@ -1,8 +1,8 @@
-import math
 from pathlib import Path
 from typing import Any
 
 import torch
+import torch.distributed as dist
 from torch.utils.data import DataLoader
 from tqdm import tqdm
 
@@ -45,21 +45,29 @@ def train_detector(
     device: torch.device,
     out_dir: str | Path,
     resume_path: str | Path | None = None,
+    train_sampler: Any = None,
+    distributed: bool = False,
+    rank: int = 0,
 ) -> Path:
+    is_main = rank == 0
+    raw_model = model.module if hasattr(model, "module") else model
+
     train_cfg = cfg.get("train", {})
-    epochs = int(train_cfg.get("epochs", 20))
+    epochs = int(train_cfg.get("epochs", 8))
     grad_accum = max(1, int(train_cfg.get("grad_accum_steps", 1)))
     grad_clip = float(train_cfg.get("grad_clip_norm", 10.0))
     use_amp = bool(train_cfg.get("amp", True)) and device.type == "cuda"
     warmup_iters = int(train_cfg.get("warmup_iters", 500))
-    lr_step_size = int(train_cfg.get("lr_decay_step", 5))
+    lr_step_size = int(train_cfg.get("lr_decay_step", 4))
     lr_gamma = float(train_cfg.get("lr_decay_gamma", 0.1))
     eval_every = int(train_cfg.get("eval_every_epochs", 1))
     eval_max_batches = int(train_cfg.get("eval_max_batches", 0))
     save_every_steps = int(train_cfg.get("save_every_steps", 0))
+    log_every_steps = max(1, int(train_cfg.get("log_every_steps", 50)))
 
     out_path = Path(out_dir)
-    out_path.mkdir(parents=True, exist_ok=True)
+    if is_main:
+        out_path.mkdir(parents=True, exist_ok=True)
 
     optimizer = _build_optimizer(model, train_cfg)
     scheduler = torch.optim.lr_scheduler.StepLR(
@@ -73,8 +81,8 @@ def train_detector(
     history: list[dict[str, Any]] = []
 
     if resume_path and Path(resume_path).is_file():
-        ckpt = torch.load(resume_path, map_location=device, weights_only=False)
-        model.load_state_dict(ckpt["model"])
+        ckpt = torch.load(resume_path, map_location="cpu", weights_only=False)
+        raw_model.load_state_dict(ckpt["model"])
         if "optimizer" in ckpt:
             optimizer.load_state_dict(ckpt["optimizer"])
         if "scheduler" in ckpt:
@@ -85,40 +93,50 @@ def train_detector(
         global_step = int(ckpt.get("global_step", 0))
         best_map = float(ckpt.get("best_map", -1.0))
         history = list(ckpt.get("history", []))
-        print(f"Resumed from {resume_path} at epoch {start_epoch} (best mAP@0.5={best_map:.3f})")
+        if is_main:
+            print(f"Resumed from {resume_path} at epoch {start_epoch} (best mAP@0.5={best_map:.3f})")
 
     base_lrs = [pg["lr"] for pg in optimizer.param_groups]
 
     def _save_checkpoint(filename: str, epoch_num: int, metrics: dict[str, Any] | None = None) -> Path:
         ckpt_file = out_path / filename
-        torch.save(
-            {
-                "model": model.state_dict(),
-                "optimizer": optimizer.state_dict(),
-                "scheduler": scheduler.state_dict(),
-                "scaler": scaler.state_dict(),
-                "epoch": epoch_num,
-                "global_step": global_step,
-                "best_map": best_map,
-                "history": history,
-                "cfg": cfg,
-                "vocab": vocab,
-                "metrics": metrics or {},
-            },
-            ckpt_file,
-        )
+        if is_main:
+            torch.save(
+                {
+                    "model": raw_model.state_dict(),
+                    "optimizer": optimizer.state_dict(),
+                    "scheduler": scheduler.state_dict(),
+                    "scaler": scaler.state_dict(),
+                    "epoch": epoch_num,
+                    "global_step": global_step,
+                    "best_map": best_map,
+                    "history": history,
+                    "cfg": cfg,
+                    "vocab": vocab,
+                    "metrics": metrics or {},
+                },
+                ckpt_file,
+            )
         return ckpt_file
 
     best_ckpt_path = out_path / "best_model.pth"
 
     for epoch in range(start_epoch, epochs + 1):
+        if train_sampler is not None and hasattr(train_sampler, "set_epoch"):
+            train_sampler.set_epoch(epoch)
+
         model.train()
         optimizer.zero_grad(set_to_none=True)
 
-        running_losses: dict[str, float] = {}
+        running_loss_tensors: dict[str, torch.Tensor] = {}
         num_steps = 0
 
-        pbar = tqdm(train_loader, desc=f"Epoch {epoch}/{epochs}", leave=True)
+        pbar = tqdm(
+            train_loader,
+            desc=f"Epoch {epoch}/{epochs}",
+            leave=True,
+            disable=not is_main,
+        )
         for step_idx, (images, targets) in enumerate(pbar):
             images_dev = [img.to(device, non_blocking=True) for img in images]
             targets_dev = [
@@ -132,12 +150,6 @@ def train_detector(
             with torch.amp.autocast("cuda", enabled=use_amp):
                 loss_dict = model(images_dev, targets_dev)
                 total_loss = sum(loss for loss in loss_dict.values())
-
-            loss_val = float(total_loss.detach().cpu())
-            if not math.isfinite(loss_val):
-                print(f"Warning: non-finite loss ({loss_val}) at step {step_idx}; skipping batch.")
-                optimizer.zero_grad(set_to_none=True)
-                continue
 
             scaled_loss = total_loss / float(grad_accum)
             scaler.scale(scaled_loss).backward()
@@ -155,14 +167,27 @@ def train_detector(
                     _save_checkpoint("last_checkpoint.pth", epoch - 1)
 
             num_steps += 1
-            running_losses["total_loss"] = running_losses.get("total_loss", 0.0) + loss_val
-            for k, v in loss_dict.items():
-                running_losses[k] = running_losses.get(k, 0.0) + float(v.detach().cpu())
+            with torch.no_grad():
+                detached_total = total_loss.detach()
+                running_loss_tensors["total_loss"] = (
+                    running_loss_tensors["total_loss"] + detached_total
+                    if "total_loss" in running_loss_tensors
+                    else detached_total
+                )
+                for k, v in loss_dict.items():
+                    dv = v.detach()
+                    running_loss_tensors[k] = (
+                        running_loss_tensors[k] + dv if k in running_loss_tensors else dv
+                    )
 
-            pbar.set_postfix(
-                loss=f"{running_losses['total_loss'] / num_steps:.4f}",
-                lr=f"{optimizer.param_groups[0]['lr']:.2e}",
-            )
+            if is_main and (
+                (step_idx + 1) % log_every_steps == 0 or (step_idx + 1) == len(train_loader)
+            ):
+                avg_loss = float(running_loss_tensors["total_loss"].item()) / float(num_steps)
+                pbar.set_postfix(
+                    loss=f"{avg_loss:.4f}",
+                    lr=f"{optimizer.param_groups[0]['lr']:.2e}",
+                )
 
         if epoch == 1 and global_step < warmup_iters:
             for pg, base_lr in zip(optimizer.param_groups, base_lrs):
@@ -170,31 +195,38 @@ def train_detector(
         scheduler.step()
         base_lrs = [pg["lr"] for pg in optimizer.param_groups]
 
-        epoch_stats: dict[str, Any] = {
-            "epoch": epoch,
-            "lr": optimizer.param_groups[0]["lr"],
-            **{f"train_{k}": round(v / max(1, num_steps), 5) for k, v in running_losses.items()},
-        }
+        if is_main:
+            epoch_stats: dict[str, Any] = {
+                "epoch": epoch,
+                "lr": optimizer.param_groups[0]["lr"],
+                **{
+                    f"train_{k}": round(float(v.item()) / max(1, num_steps), 5)
+                    for k, v in running_loss_tensors.items()
+                },
+            }
 
-        if val_loader is not None and (epoch % eval_every == 0 or epoch == epochs):
-            val_metrics = evaluate_detector(
-                model,
-                val_loader,
-                device=device,
-                max_batches=eval_max_batches,
-                use_amp=use_amp,
-            )
-            epoch_stats.update({f"val_{k}": v for k, v in val_metrics.items()})
-            score = float(val_metrics.get("mAP@0.5", 0.0))
-            if score > best_map:
-                best_map = score
-                best_ckpt_path = _save_checkpoint("best_model.pth", epoch, epoch_stats)
+            if val_loader is not None and (epoch % eval_every == 0 or epoch == epochs):
+                val_metrics = evaluate_detector(
+                    raw_model,
+                    val_loader,
+                    device=device,
+                    max_batches=eval_max_batches,
+                    use_amp=use_amp,
+                )
+                epoch_stats.update({f"val_{k}": v for k, v in val_metrics.items()})
+                score = float(val_metrics.get("mAP@0.5", 0.0))
+                if score > best_map:
+                    best_map = score
+                    best_ckpt_path = _save_checkpoint("best_model.pth", epoch, epoch_stats)
 
-        history.append(epoch_stats)
-        print(epoch_stats)
-        _save_checkpoint("last_checkpoint.pth", epoch, epoch_stats)
-        save_json(history, out_path / "history.json")
+            history.append(epoch_stats)
+            print(epoch_stats)
+            _save_checkpoint("last_checkpoint.pth", epoch, epoch_stats)
+            save_json(history, out_path / "history.json")
 
-    if not best_ckpt_path.exists():
+        if distributed and dist.is_initialized():
+            dist.barrier()
+
+    if is_main and not best_ckpt_path.exists():
         _save_checkpoint("best_model.pth", epochs, history[-1] if history else {})
     return best_ckpt_path
