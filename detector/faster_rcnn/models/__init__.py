@@ -1,12 +1,17 @@
-from .backbone import ResNet101C4Backbone, ResNetC4BoxHead
-from .faster_rcnn_vg import FasterRCNNVG, build_detector, load_detector_checkpoint
-from .roi_heads import VGRoIHeads
+from .shilrley6_rcnn import (
+    Shilrley6FasterRCNN,
+    is_shilrley6_checkpoint,
+    load_detector_checkpoint,
+    load_objects_vocab,
+    load_shilrley6_detector,
+    run_detector_on_pil,
+)
 
 __all__ = [
-    "FasterRCNNVG",
-    "ResNet101C4Backbone",
-    "ResNetC4BoxHead",
-    "VGRoIHeads",
-    "build_detector",
+    "Shilrley6FasterRCNN",
+    "is_shilrley6_checkpoint",
     "load_detector_checkpoint",
+    "load_objects_vocab",
+    "load_shilrley6_detector",
+    "run_detector_on_pil",
 ]

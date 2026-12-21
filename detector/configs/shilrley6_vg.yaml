@@ -1,0 +1,26 @@
+seed: 42
+
+detector:
+  checkpoint: models/detector/faster_rcnn_res101_vg.pth
+  vocab_file: detector/assets/objects_vocab.txt
+  target_size: 600
+  max_size: 1000
+  conf_thresh: 0.2
+  nms_thresh: 0.3
+  min_boxes: 10
+  max_boxes: 36
+
+data:
+  data_root: /kaggle/input/visual-genome
+  image_dirs:
+    - /kaggle/input/visual-genome/VG_100K
+    - /kaggle/input/visual-genome/VG_100K_2
+    - /kaggle/input/visual-genome
+  processed_dir: /kaggle/working/vg_detector_processed
+
+extract:
+  output_tsv: /kaggle/working/vg_features/vg_resnet101_faster_rcnn.tsv
+  output_npz_dir: /kaggle/working/vg_features/npz
+  conf_thresh: 0.2
+  min_boxes: 10
+  max_boxes: 36

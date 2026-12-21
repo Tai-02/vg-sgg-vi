@@ -1,0 +1,45 @@
+seed: 42
+
+data:
+  data_root: /kaggle/input/visual-genome
+  image_dirs:
+    - /kaggle/input/visual-genome/VG_100K
+    - /kaggle/input/visual-genome/VG_100K_2
+    - /kaggle/input/visual-genome
+  objects_file: objects.json
+  relationships_file: relationships.json
+  processed_dir: /kaggle/working/vg_sgg_processed
+  feature_dir: /kaggle/working/vg_sgg_features
+  max_objects: 150
+  max_predicates: 50
+  min_object_freq: 1
+  min_predicate_freq: 1
+  train_ratio: 0.85
+  val_ratio: 0.05
+
+detector:
+  checkpoint: models/detector/faster_rcnn_res101_vg.pth
+  vocab_file: detector/assets/objects_vocab.txt
+  target_size: 600
+  max_size: 1000
+
+model:
+  model_type: transformer
+  ablation: full
+  visual_dim: 2048
+  hidden_dim: 256
+  transformer_heads: 4
+  transformer_layers: 3
+  dropout: 0.2
+
+train:
+  output_dir: models/scene_graph
+  epochs: 15
+  batch_size: 128
+  num_workers: 2
+  lr: 0.0003
+  weight_decay: 0.0001
+  class_weight_power: 0.5
+  amp: true
+  limit_train: 0
+  limit_val: 0
