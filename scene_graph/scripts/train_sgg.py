@@ -93,6 +93,33 @@ def main() -> None:
     )
     print(f"SGG dataset sizes: train={len(train_ds)}, val={len(val_ds)}")
 
+    if len(train_ds) == 0:
+        train_file = processed_dir / "train.jsonl"
+        val_file = processed_dir / "val.jsonl"
+        if not train_file.is_file():
+            detail = f"Processed training split not found: {train_file}"
+        elif not feature_dir.is_dir():
+            detail = f"Feature directory not found: {feature_dir}"
+        else:
+            from sgg.utils import load_jsonl
+
+            train_rows = load_jsonl(train_file, limit=int(train_cfg.get("limit_train", 0)))
+            feature_count = sum(
+                1 for row in train_rows if (feature_dir / f"{int(row['image_id'])}.pt").is_file()
+            )
+            if not train_rows:
+                detail = f"Training split is empty: {train_file}. Prepare the SGG data first."
+            elif feature_count == 0:
+                sample_ids = sorted({int(row["image_id"]) for row in train_rows[:10]})
+                detail = (
+                    f"No training rows have extracted features in {feature_dir}. "
+                    f"Expected files such as {feature_dir / (str(sample_ids[0]) + '.pt')}; "
+                    "run scene_graph/scripts/extract_sgg_features.py after preparing the data."
+                )
+            else:
+                detail = "No usable training rows were found; check the processed split and feature files."
+        raise RuntimeError(f"Cannot train with an empty SGG training dataset. {detail}")
+
     bs = int(train_cfg.get("batch_size", 128))
     nw = int(train_cfg.get("num_workers", 2))
     pin_mem = device.type == "cuda"
