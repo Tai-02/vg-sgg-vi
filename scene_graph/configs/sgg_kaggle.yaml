@@ -9,7 +9,8 @@ data:
   objects_file: objects.json
   relationships_file: relationships.json
   processed_dir: /kaggle/working/vg_sgg_processed
-  feature_dir: /kaggle/working/vg_sgg_features
+  feature_dir: /kaggle/input          # lúc train/eval: quét đệ quy tìm <image_id>.pt
+  feature_out_dir: /kaggle/working    # lúc extract: nơi ghi features_*.zip
   max_objects: 150
   max_predicates: 50
   min_object_freq: 1

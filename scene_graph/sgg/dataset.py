@@ -5,7 +5,7 @@ from typing import Any
 import torch
 from torch.utils.data import Dataset
 
-from .utils import load_jsonl
+from .utils import build_feature_index, load_jsonl
 
 
 def _normalize_boxes(boxes_xyxy: torch.Tensor, width: int, height: int) -> torch.Tensor:
@@ -42,14 +42,17 @@ class SGGSceneDataset(Dataset):
     def __init__(
         self,
         objects_jsonl: str | Path,
-        feature_dir: str | Path,
+        feature_dir: str | Path | dict[int, str],
         train: bool = True,
         neg_pos_ratio: int = 3,
         max_pairs_per_image: int = 64,
         box_jitter_std: float = 0.03,
         limit: int = 0,
     ) -> None:
-        self.feature_dir = Path(feature_dir)
+        # Nhận thư mục (quét đệ quy) hoặc index {image_id: path} đã quét sẵn
+        self.feature_index = (
+            feature_dir if isinstance(feature_dir, dict) else build_feature_index([feature_dir])
+        )
         self.train = bool(train)
         self.neg_pos_ratio = int(neg_pos_ratio)
         self.max_pairs_per_image = int(max_pairs_per_image)
@@ -59,8 +62,7 @@ class SGGSceneDataset(Dataset):
         self.rows: list[dict[str, Any]] = []
         for r in raw_rows:
             iid = int(r["image_id"])
-            fpath = self.feature_dir / f"{iid}.pt"
-            if fpath.is_file():
+            if iid in self.feature_index:
                 self.rows.append(r)
                 if limit > 0 and len(self.rows) >= limit:
                     break
@@ -71,7 +73,7 @@ class SGGSceneDataset(Dataset):
     def __getitem__(self, index: int) -> dict[str, Any]:
         iid = int(self.rows[index]["image_id"])
         payload = torch.load(
-            self.feature_dir / f"{iid}.pt", map_location="cpu", weights_only=False
+            self.feature_index[iid], map_location="cpu", weights_only=False
         )
 
         node_feats = payload["node_features"].float()

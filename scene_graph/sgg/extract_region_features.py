@@ -1,3 +1,5 @@
+import io
+import zipfile
 from collections import defaultdict
 from pathlib import Path
 from typing import Any
@@ -21,7 +23,9 @@ def extract_sgg_features_for_split(
     objects_jsonl: str | Path,
     rels_jsonl: str | Path,
     image_index: dict[int, str],
-    out_dir: str | Path,
+    out_zip: str | Path,
+    part: int = 1,
+    num_parts: int = 1,
     include_gt_fallback: bool = False,
     iou_thresh: float = 0.5,
     conf_thresh: float = 0.05,
@@ -32,13 +36,13 @@ def extract_sgg_features_for_split(
     target_size: int = 600,
     max_size: int = 1000,
     amp_enabled: bool = True,
-) -> dict[str, int]:
-    out = Path(out_dir)
-    out.mkdir(parents=True, exist_ok=True)
+) -> dict[str, Any]:
+    out = Path(out_zip)
+    out.parent.mkdir(parents=True, exist_ok=True)
     device = next(detector_model.parameters()).device
     use_amp = bool(amp_enabled and device.type == "cuda")
 
-    obj_rows = load_jsonl(objects_jsonl)
+    obj_rows = load_jsonl(objects_jsonl)[part - 1 :: num_parts]
     rel_rows = load_jsonl(rels_jsonl)
 
     rels_by_img: dict[int, list[dict[str, Any]]] = defaultdict(list)
@@ -50,6 +54,9 @@ def extract_sgg_features_for_split(
     n_det_boxes = 0
     n_gt_fallback = 0
     n_matched_rels = 0
+
+    # Ghi thẳng từng file .pt vào zip (không nén) để không tốn chỗ gấp đôi
+    archive = zipfile.ZipFile(out, "w", compression=zipfile.ZIP_STORED)
 
     for item in tqdm(obj_rows, desc=f"Extract CNN SGG features ({Path(rels_jsonl).stem})"):
         if limit_images > 0 and n_processed >= limit_images:
@@ -179,10 +186,16 @@ def extract_sgg_features_for_split(
             "gt_labels": torch.tensor(gt_vocabs, dtype=torch.int64),
             "gt_triples": torch.tensor(gt_raw_triples, dtype=torch.int64).reshape(-1, 3),
         }
-        torch.save(payload, out / f"{iid}.pt")
+        buffer = io.BytesIO()
+        torch.save(payload, buffer)
+        archive.writestr(f"{iid}.pt", buffer.getvalue())
         n_processed += 1
 
+    archive.close()
+
     return {
+        "output": str(out),
+        "size_gb": round(out.stat().st_size / 1e9, 2),
         "images_extracted": n_processed,
         "images_skipped": n_skipped,
         "cnn_boxes_total": n_det_boxes,

@@ -14,8 +14,10 @@ from sgg.dataset import SGGSceneDataset, collate_sgg_scenes
 from sgg.model import SceneContextGraphTransformer
 from sgg.train import train_sgg_model
 from sgg.utils import (
+    build_feature_index,
     load_config,
     load_json,
+    load_jsonl,
     resolve_existing_file,
     resolve_path,
     seed_everything,
@@ -26,7 +28,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Train SceneContextGraphTransformer (SGDet)")
     parser.add_argument("--config", default="scene_graph/configs/sgg_kaggle.yaml")
     parser.add_argument("--processed", default=None)
-    parser.add_argument("--feature-dir", default=None)
+    parser.add_argument("--feature-dir", action="append", default=None)
     parser.add_argument("--out", default=None)
     parser.add_argument("--resume", default=None)
     parser.add_argument("--epochs", type=int, default=None)
@@ -69,7 +71,10 @@ def main() -> None:
     print(f"Using device: {device}")
 
     processed_dir = resolve_path(args.processed or data_cfg["processed_dir"], REPO_ROOT)
-    feature_dir = resolve_path(args.feature_dir or data_cfg["feature_dir"], REPO_ROOT)
+    feature_dirs = args.feature_dir or [data_cfg["feature_dir"]]
+    print(f"Scanning features in: {feature_dirs}")
+    feature_index = build_feature_index([resolve_path(d, REPO_ROOT) for d in feature_dirs])
+    print(f"Found {len(feature_index)} feature files")
     out_dir = resolve_path(args.out or train_cfg.get("output_dir", "models/scene_graph"), REPO_ROOT)
     resume_path = resolve_existing_file(args.resume, [REPO_ROOT, SGG_ROOT]) if args.resume else None
 
@@ -79,7 +84,7 @@ def main() -> None:
 
     train_ds = SGGSceneDataset(
         objects_jsonl=processed_dir / "objects_train.jsonl",
-        feature_dir=feature_dir,
+        feature_dir=feature_index,
         train=True,
         neg_pos_ratio=int(train_cfg.get("neg_pos_ratio", 3)),
         max_pairs_per_image=int(train_cfg.get("max_pairs_per_image", 64)),
@@ -87,6 +92,15 @@ def main() -> None:
         limit=int(train_cfg.get("limit_train", 0)),
     )
     print(f"SGG training scenes: {len(train_ds)}")
+    for split in ("train", "val"):
+        obj_file = processed_dir / f"objects_{split}.jsonl"
+        if not obj_file.is_file():
+            continue
+        ids = [int(r["image_id"]) for r in load_jsonl(obj_file)]
+        found = sum(i in feature_index for i in ids)
+        print(f"Feature coverage {split}: {found}/{len(ids)}")
+        if found == 0:
+            raise SystemExit(f"No {split} features found. Check that the feature dataset is added.")
 
     bs = int(train_cfg.get("batch_size", 16))
     nw = int(train_cfg.get("num_workers", 2))
@@ -121,7 +135,7 @@ def main() -> None:
         model=model,
         train_loader=train_loader,
         val_objects_jsonl=val_objects_file if val_objects_file.is_file() else None,
-        feature_dir=feature_dir,
+        feature_dir=feature_index,
         vocab=vocab,
         cfg=cfg,
         device=device,

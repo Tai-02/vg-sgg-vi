@@ -115,6 +115,18 @@ def resolve_existing_file(path_value: str | Path, search_roots: list[str | Path]
     return p
 
 
+def build_feature_index(feature_dirs: Iterable[str | Path]) -> dict[int, str]:
+    """Quét đệ quy các thư mục, trả về {image_id: đường dẫn file <image_id>.pt}."""
+    index: dict[int, str] = {}
+    for raw_dir in feature_dirs:
+        for current_root, _, files in os.walk(raw_dir):
+            for fname in files:
+                stem, ext = os.path.splitext(fname)
+                if ext == ".pt" and stem.isdigit():
+                    index.setdefault(int(stem), os.path.join(current_root, fname))
+    return index
+
+
 def build_image_index(image_dirs: Iterable[str | Path]) -> dict[int, str]:
     index: dict[int, str] = {}
     for raw_dir in image_dirs:
