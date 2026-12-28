@@ -10,11 +10,10 @@ REPO_ROOT = SGG_ROOT.parent
 if str(SGG_ROOT) not in sys.path:
     sys.path.insert(0, str(SGG_ROOT))
 
-from sgg.dataset import SGGPairDataset, collate_sgg_pairs
-from sgg.model import SceneGraphTransformer
+from sgg.dataset import SGGSceneDataset, collate_sgg_scenes
+from sgg.model import SceneContextGraphTransformer
 from sgg.train import train_sgg_model
 from sgg.utils import (
-    build_image_index,
     load_config,
     load_json,
     resolve_existing_file,
@@ -24,16 +23,15 @@ from sgg.utils import (
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Train SceneGraphTransformer on VG Faster R-CNN features")
+    parser = argparse.ArgumentParser(description="Train SceneContextGraphTransformer (SGDet)")
     parser.add_argument("--config", default="scene_graph/configs/sgg_kaggle.yaml")
     parser.add_argument("--processed", default=None)
     parser.add_argument("--feature-dir", default=None)
-    parser.add_argument("--image-dir", action="append", default=None)
     parser.add_argument("--out", default=None)
     parser.add_argument("--resume", default=None)
     parser.add_argument("--epochs", type=int, default=None)
     parser.add_argument("--batch-size", type=int, default=None)
-    parser.add_argument("--model-type", choices=["transformer", "mlp"], default=None)
+    parser.add_argument("--no-transformer", action="store_true")
     parser.add_argument(
         "--ablation",
         choices=["full", "no_visual", "no_spatial", "no_semantic"],
@@ -52,10 +50,15 @@ def main() -> None:
         train_cfg["epochs"] = args.epochs
     if args.batch_size is not None:
         train_cfg["batch_size"] = args.batch_size
-    if args.model_type is not None:
-        model_cfg["model_type"] = args.model_type
+    if args.no_transformer:
+        model_cfg["use_transformer"] = False
     if args.ablation is not None:
-        model_cfg["ablation"] = args.ablation
+        if args.ablation == "no_visual":
+            model_cfg["use_visual"] = False
+        elif args.ablation == "no_spatial":
+            model_cfg["use_spatial"] = False
+        elif args.ablation == "no_semantic":
+            model_cfg["use_semantic"] = False
     if args.limit_train is not None:
         train_cfg["limit_train"] = args.limit_train
     if args.limit_val is not None:
@@ -67,33 +70,25 @@ def main() -> None:
 
     processed_dir = resolve_path(args.processed or data_cfg["processed_dir"], REPO_ROOT)
     feature_dir = resolve_path(args.feature_dir or data_cfg["feature_dir"], REPO_ROOT)
-    raw_dirs = args.image_dir or data_cfg.get("image_dirs") or [data_cfg["data_root"]]
-    image_index = build_image_index([resolve_path(d, REPO_ROOT) for d in raw_dirs])
     out_dir = resolve_path(args.out or train_cfg.get("output_dir", "models/scene_graph"), REPO_ROOT)
     resume_path = resolve_existing_file(args.resume, [REPO_ROOT, SGG_ROOT]) if args.resume else None
 
     vocab = load_json(processed_dir / "vocab.json")
     nobj = len(vocab["objects"]) - 1
     npred = len(vocab["predicates"]) - 1
-    visual_dim = int(model_cfg.get("visual_dim", 2048))
 
-    train_ds = SGGPairDataset(
-        processed_dir / "train.jsonl",
+    train_ds = SGGSceneDataset(
+        objects_jsonl=processed_dir / "objects_train.jsonl",
         feature_dir=feature_dir,
-        image_index=image_index,
-        visual_dim=visual_dim,
+        train=True,
+        neg_pos_ratio=int(train_cfg.get("neg_pos_ratio", 3)),
+        max_pairs_per_image=int(train_cfg.get("max_pairs_per_image", 64)),
+        box_jitter_std=float(data_cfg.get("box_jitter_std", 0.03)),
         limit=int(train_cfg.get("limit_train", 0)),
     )
-    val_ds = SGGPairDataset(
-        processed_dir / "val.jsonl",
-        feature_dir=feature_dir,
-        image_index=image_index,
-        visual_dim=visual_dim,
-        limit=int(train_cfg.get("limit_val", 0)),
-    )
-    print(f"SGG dataset sizes: train={len(train_ds)}, val={len(val_ds)}")
+    print(f"SGG training scenes: {len(train_ds)}")
 
-    bs = int(train_cfg.get("batch_size", 128))
+    bs = int(train_cfg.get("batch_size", 16))
     nw = int(train_cfg.get("num_workers", 2))
     pin_mem = device.type == "cuda"
 
@@ -102,41 +97,31 @@ def main() -> None:
         batch_size=bs,
         shuffle=True,
         num_workers=nw,
-        collate_fn=collate_sgg_pairs,
+        collate_fn=collate_sgg_scenes,
         pin_memory=pin_mem,
     )
-    val_loader = (
-        DataLoader(
-            val_ds,
-            batch_size=bs,
-            shuffle=False,
-            num_workers=nw,
-            collate_fn=collate_sgg_pairs,
-            pin_memory=pin_mem,
-        )
-        if len(val_ds) > 0
-        else None
-    )
 
-    ablation = str(model_cfg.get("ablation", "full"))
-    model = SceneGraphTransformer(
+    model = SceneContextGraphTransformer(
         num_objects=nobj,
         num_predicates=npred,
-        visual_dim=visual_dim,
+        visual_dim=int(model_cfg.get("visual_dim", 2048)),
         hidden=int(model_cfg.get("hidden_dim", 256)),
+        obj_layers=int(model_cfg.get("obj_layers", 2)),
+        rel_layers=int(model_cfg.get("rel_layers", 2)),
         heads=int(model_cfg.get("transformer_heads", 4)),
-        layers=int(model_cfg.get("transformer_layers", 3)),
         dropout=float(model_cfg.get("dropout", 0.2)),
-        use_transformer=str(model_cfg.get("model_type", "transformer")) == "transformer",
-        use_visual=ablation != "no_visual",
-        use_spatial=ablation != "no_spatial",
-        use_semantic=ablation != "no_semantic",
+        use_transformer=bool(model_cfg.get("use_transformer", True)),
+        use_visual=bool(model_cfg.get("use_visual", True)),
+        use_spatial=bool(model_cfg.get("use_spatial", True)),
+        use_semantic=bool(model_cfg.get("use_semantic", True)),
     ).to(device)
 
+    val_objects_file = processed_dir / "objects_val.jsonl"
     best_path = train_sgg_model(
         model=model,
         train_loader=train_loader,
-        val_loader=val_loader,
+        val_objects_jsonl=val_objects_file if val_objects_file.is_file() else None,
+        feature_dir=feature_dir,
         vocab=vocab,
         cfg=cfg,
         device=device,

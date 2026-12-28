@@ -30,22 +30,31 @@ _PALETTE = [
 
 
 def _find_checkpoint(arg_ckpt: str | None) -> Path:
-    candidates = []
     if arg_ckpt:
-        candidates.append(arg_ckpt)
-    candidates.extend(
-        [
-            "models/detector/faster_rcnn_res101_vg.pth",
-            "faster_rcnn_res101_vg.pth",
-            "models/detector/best_model.pth",
-        ]
-    )
-    for c in candidates:
+        p = resolve_existing_file(arg_ckpt, [REPO_ROOT, DETECTOR_ROOT])
+        if p.is_file():
+            return p
+        raise FileNotFoundError(f"Specified checkpoint not found: {arg_ckpt}")
+
+    for c in (
+        "models/detector/faster_rcnn_res101_vg.pth",
+        "faster_rcnn_res101_vg.pth",
+        "models/detector/best_model.pth",
+    ):
         p = resolve_existing_file(c, [REPO_ROOT, DETECTOR_ROOT])
         if p.is_file():
             return p
+
+    kaggle_input = Path("/kaggle/input")
+    if kaggle_input.is_dir():
+        for pattern in ("faster_rcnn*.pth", "*.pth"):
+            hits = sorted(m for m in kaggle_input.rglob(pattern) if m.is_file())
+            if hits:
+                return hits[0]
+
     raise FileNotFoundError(
-        "Detector checkpoint not found. Place faster_rcnn_res101_vg.pth in models/detector/ or pass --checkpoint."
+        "Detector checkpoint not found. Place faster_rcnn_res101_vg.pth in models/detector/, "
+        "upload it to Kaggle Input, or pass --checkpoint /path/to/faster_rcnn_res101_vg.pth."
     )
 
 

@@ -16,29 +16,43 @@ data:
   min_predicate_freq: 1
   train_ratio: 0.85
   val_ratio: 0.05
+  include_gt_in_train: true
+  iou_thresh: 0.5
+  box_jitter_std: 0.03
 
 detector:
   checkpoint: models/detector/faster_rcnn_res101_vg.pth
   vocab_file: detector/assets/objects_vocab.txt
   target_size: 600
   max_size: 1000
+  conf_thresh: 0.05
+  nms_thresh: 0.3
+  min_boxes: 10
+  max_boxes: 36
 
 model:
-  model_type: transformer
-  ablation: full
   visual_dim: 2048
   hidden_dim: 256
+  obj_layers: 2
+  rel_layers: 2
   transformer_heads: 4
-  transformer_layers: 3
   dropout: 0.2
+  use_transformer: true
+  use_visual: true
+  use_spatial: true
+  use_semantic: true
 
 train:
   output_dir: models/scene_graph
   epochs: 15
-  batch_size: 128
+  batch_size: 16
   num_workers: 2
   lr: 0.0003
   weight_decay: 0.0001
+  loss_obj_weight: 1.0
+  loss_rel_weight: 1.0
+  neg_pos_ratio: 3
+  max_pairs_per_image: 64
   class_weight_power: 0.5
   amp: true
   limit_train: 0

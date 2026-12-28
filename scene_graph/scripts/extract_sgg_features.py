@@ -18,14 +18,14 @@ from sgg.utils import build_image_index, load_config, resolve_existing_file, res
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Extract 2048-d Faster R-CNN features for SGG")
+    parser = argparse.ArgumentParser(description="Extract CNN-detected 2048-d features for SGG")
     parser.add_argument("--config", default="scene_graph/configs/sgg_kaggle.yaml")
     parser.add_argument("--checkpoint", default=None)
     parser.add_argument("--processed", default=None)
     parser.add_argument("--image-dir", action="append", default=None)
     parser.add_argument("--feature-dir", default=None)
     parser.add_argument("--split", choices=["train", "val", "test", "all"], default="all")
-    parser.add_argument("--include-all-pairs", action="store_true")
+    parser.add_argument("--no-gt-fallback", action="store_true")
     parser.add_argument("--limit-images", type=int, default=0)
     args = parser.parse_args()
 
@@ -51,8 +51,12 @@ def main() -> None:
     processed_dir = resolve_path(args.processed or data_cfg["processed_dir"], REPO_ROOT)
     feature_dir = resolve_path(args.feature_dir or data_cfg["feature_dir"], REPO_ROOT)
     raw_dirs = args.image_dir or data_cfg.get("image_dirs") or [data_cfg["data_root"]]
-    image_dirs = [resolve_path(d, REPO_ROOT) for d in raw_dirs]
-    image_index = build_image_index(image_dirs)
+    image_index = build_image_index([resolve_path(d, REPO_ROOT) for d in raw_dirs])
+
+    include_gt_in_train = (
+        False if args.no_gt_fallback else bool(data_cfg.get("include_gt_in_train", True))
+    )
+    iou_thresh = float(data_cfg.get("iou_thresh", 0.5))
 
     splits = ["train", "val", "test"] if args.split == "all" else [args.split]
     summary = {}
@@ -67,7 +71,12 @@ def main() -> None:
             rels_jsonl=rel_file,
             image_index=image_index,
             out_dir=feature_dir,
-            include_all_pairs=args.include_all_pairs or (sp in ("val", "test")),
+            include_gt_fallback=(sp == "train" and include_gt_in_train),
+            iou_thresh=iou_thresh,
+            conf_thresh=float(det_cfg.get("conf_thresh", 0.05)),
+            nms_thresh=float(det_cfg.get("nms_thresh", 0.3)),
+            min_boxes=int(det_cfg.get("min_boxes", 10)),
+            max_boxes=int(det_cfg.get("max_boxes", 36)),
             limit_images=args.limit_images,
             target_size=int(det_cfg.get("target_size", 600)),
             max_size=int(det_cfg.get("max_size", 1000)),
